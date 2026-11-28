@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
+import traceback
 from pathlib import Path
 from typing import List, Optional
 
@@ -28,7 +29,12 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from kivy.utils import platform
 
-import renamer_core as core
+_CORE_IMPORT_ERROR: Optional[str] = None
+try:
+    import renamer_core as core
+except Exception:
+    core = None  # type: ignore[assignment]
+    _CORE_IMPORT_ERROR = traceback.format_exc()
 
 # 다크 테마 색상
 BG_COLOR = (0.071, 0.082, 0.110, 1)       # #12151C
@@ -207,6 +213,38 @@ class ScrapScopeApp(App):
     def build(self):
         _configure_ssl_certs()
         _register_korean_font()
+        if _CORE_IMPORT_ERROR is not None:
+            return self._build_error_view(_CORE_IMPORT_ERROR)
+        try:
+            return self._build_main_ui()
+        except Exception:
+            return self._build_error_view(traceback.format_exc())
+
+    def _build_error_view(self, err_text: str):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        box.add_widget(Label(
+            text="Scrap Scope 시작 오류 (아래 내용을 캡처해 주세요)",
+            size_hint_y=None,
+            height=dp(36),
+            color=DANGER,
+            bold=True,
+        ))
+        sv = ScrollView()
+        lbl = Label(
+            text=err_text,
+            color=TEXT_MAIN,
+            font_size="12sp",
+            size_hint_y=None,
+            halign="left",
+            valign="top",
+        )
+        lbl.bind(width=lambda w, *_: setattr(w, "text_size", (w.width, None)))
+        lbl.bind(texture_size=lambda w, s: setattr(w, "height", s[1] + dp(20)))
+        sv.add_widget(lbl)
+        box.add_widget(sv)
+        return box
+
+    def _build_main_ui(self):
         request_android_storage_permission()
 
         self.plans: List[core.RenamePlan] = []
