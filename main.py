@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import threading
 import traceback
+import urllib.parse
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
@@ -170,6 +171,36 @@ def open_android_all_files_settings() -> None:
             request_android_legacy_permissions()
     except Exception:  # noqa: BLE001
         pass
+
+
+
+
+REQUEST_CODE_OPEN_TREE = 4201
+
+
+def _tree_uri_to_local_path(uri_str: str) -> Optional[Path]:
+    """Android SAF ACTION_OPEN_DOCUMENT_TREE URI를 실제 로컬 경로로 변환합니다."""
+    if not uri_str:
+        return None
+    if uri_str.startswith("file://"):
+        return Path(urllib.parse.unquote(uri_str[7:]))
+    if "/tree/" not in uri_str:
+        return None
+    tree_part = uri_str.split("/tree/", 1)[1]
+    if "/document/" in tree_part:
+        tree_part = tree_part.split("/document/", 1)[0]
+    tree_id = urllib.parse.unquote(tree_part)
+    if ":" not in tree_id:
+        return None
+    vol_id, rel_path = tree_id.split(":", 1)
+    rel_path = rel_path.strip("/")
+    if vol_id == "primary":
+        base = Path("/storage/emulated/0")
+    elif vol_id == "home":
+        base = Path("/storage/emulated/0/Documents")
+    else:
+        base = Path("/storage") / vol_id
+    return base / rel_path if rel_path else base
 
 
 def detect_storage_roots() -> List[Tuple[str, Path]]:
@@ -631,6 +662,7 @@ class ScrapScopeApp(App):
         self.mode: str = "dat"
         self.ui_scale: float = self._compute_ui_scale()
         self._perm_popup: Optional[ModalView] = None
+        self._saf_bound: bool = False
 
         self.root_box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
 
@@ -894,8 +926,11 @@ class ScrapScopeApp(App):
         modal.open()
 
     def _on_browse_folder(self) -> None:
-        if platform == "android" and not has_android_all_files_permission():
-            self._show_permission_popup()
+        if platform == "android":
+            if not has_android_all_files_permission():
+                self._show_permission_popup()
+                return
+            self._launch_android_folder_picker()
             return
         cur = Path(self.folder_input.text.strip())
         modal = FolderBrowserModal(
@@ -904,6 +939,73 @@ class ScrapScopeApp(App):
             scale=self.ui_scale,
         )
         modal.open()
+
+    def _launch_android_folder_picker(self) -> bool:
+        """Android 기본 시스템 파일 관리자(ACTION_OPEN_DOCUMENT_TREE)를 UI 스레드에서 실행합니다."""
+        try:
+            from android import activity as android_activity
+            from jnius import autoclass
+
+            if not self._saf_bound:
+                android_activity.bind(on_activity_result=self._on_android_activity_result)
+                self._saf_bound = True
+
+            Intent = autoclass("android.content.Intent")
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            m_activity = PythonActivity.mActivity
+
+            intent = Intent()
+            intent.setAction("android.intent.action.OPEN_DOCUMENT_TREE")
+            intent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+
+            def _start_picker():
+                try:
+                    m_activity.startActivityForResult(intent, REQUEST_CODE_OPEN_TREE)
+                except Exception as inner_exc:  # noqa: BLE001
+                    msg = str(inner_exc)
+                    Clock.schedule_once(lambda *_: setattr(self.status_label, "text", f"파일 관리자 실행 오류: {msg}"))
+
+            try:
+                from android.runnable import run_on_ui_thread
+
+                run_on_ui_thread(_start_picker)()
+            except Exception:  # noqa: BLE001
+                _start_picker()
+
+            self.status_label.text = "안드로이드 기본 파일 관리자를 여는 중..."
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.status_label.text = f"기본 파일 관리자 열기 실패: {exc}"
+            return False
+
+    def _on_android_activity_result(self, request_code: int, result_code: int, intent) -> None:
+        if request_code != REQUEST_CODE_OPEN_TREE:
+            return
+        # Activity.RESULT_OK == -1
+        if result_code != -1 or intent is None:
+            return
+        try:
+            data_uri = intent.getData()
+            if data_uri is None:
+                return
+            uri_str = str(data_uri.toString())
+            picked = _tree_uri_to_local_path(uri_str)
+            if picked is not None:
+                Clock.schedule_once(lambda *_: self._on_folder_picked(picked))
+            else:
+                Clock.schedule_once(
+                    lambda *_: setattr(
+                        self.status_label,
+                        "text",
+                        "로컬 저장소(내장 메모리 또는 SD카드)의 폴더를 선택해 주세요.",
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            err_msg = str(exc)
+            Clock.schedule_once(lambda *_: setattr(self.status_label, "text", f"폴더 경로 변환 오류: {err_msg}"))
 
     def _on_folder_picked(self, selected: Path) -> None:
         self.folder_input.text = str(selected)
