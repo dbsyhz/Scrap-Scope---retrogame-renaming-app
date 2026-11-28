@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -45,15 +45,33 @@ ROW_SELECTED = (0.153, 0.231, 0.369, 1)   # #273B5E
 Window.clearcolor = BG_COLOR
 
 
+def _configure_ssl_certs() -> None:
+    """Android 환경에서 urllib HTTPS(GitHub DAT 다운로드) 인증서 오류를 방지합니다."""
+    try:
+        import certifi  # type: ignore
+
+        ca_path = certifi.where()
+        if ca_path and os.path.isfile(ca_path):
+            os.environ["SSL_CERT_FILE"] = ca_path
+            os.environ["REQUESTS_CA_BUNDLE"] = ca_path
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _register_korean_font() -> None:
-    """Android / Linux / Windows / macOS 시스템 한글 폰트를 자동 등록해 한글 깨짐을 방지합니다."""
+    """Android(삼성 One UI 포함) / Linux / Windows / macOS 한글 폰트를 자동 등록합니다."""
     candidates = [
-        # Android
+        # Android / Samsung One UI
         "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSansKR-VF.ttf",
         "/system/fonts/NotoSansKR-Regular.otf",
         "/system/fonts/NotoSansKR-Regular.ttf",
+        "/system/fonts/SecKorean.ttf",
+        "/system/fonts/SamsungOneKorean-400.ttf",
+        "/system/fonts/SamsungOneKorean-Regular.ttf",
         "/system/fonts/SamsungKorean-Regular.ttf",
         "/system/fonts/NanumGothic.ttf",
+        "/system/fonts/NotoSerifCJK-Regular.ttc",
         "/system/fonts/DroidSansFallback.ttf",
         # Linux / Desktop fallback
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
@@ -68,6 +86,25 @@ def _register_korean_font() -> None:
                 return
             except Exception:  # noqa: BLE001
                 continue
+
+    # 고정 경로에 없을 경우 /system/fonts 내 한글/CJK 폰트 자동 탐색
+    sys_fonts = Path("/system/fonts")
+    if sys_fonts.is_dir():
+        try:
+            for p in sorted(sys_fonts.iterdir()):
+                if not p.is_file():
+                    continue
+                low = p.name.lower()
+                if p.suffix.lower() in {".ttf", ".otf", ".ttc"} and any(
+                    k in low for k in ("korean", "cjk", "nanum", "hangul", "notosanskr")
+                ):
+                    try:
+                        LabelBase.register(name="Roboto", fn_regular=str(p))
+                        return
+                    except Exception:  # noqa: BLE001
+                        continue
+        except OSError:
+            pass
 
 
 def request_android_storage_permission() -> None:
@@ -139,21 +176,24 @@ class PreviewRow(Button):
         self.selected = False
         self._on_toggle = on_toggle
         self.size_hint_y = None
-        self.height = dp(62)
+        self.height = dp(64)
         self.halign = "left"
         self.valign = "middle"
-        self.padding = (dp(10), dp(6))
+        self.padding = (dp(10), dp(8))
         self.background_normal = ""
         self.background_down = ""
         self.background_color = INPUT_BG
         self.color = TEXT_MAIN
         self.font_size = "13sp"
         self.text = f"[{rel_folder}] {plan.src.name}\n  -> {plan.dst.name}  ({plan.reason})"
-        self.bind(size=self._update_text_size)
+        self.bind(width=self._update_text_size, texture_size=self._update_height)
         self.bind(on_release=self._handle_press)
 
     def _update_text_size(self, *_args):
-        self.text_size = (self.width - dp(20), None)
+        self.text_size = (max(dp(100), self.width - dp(20)), None)
+
+    def _update_height(self, *_args):
+        self.height = max(dp(64), self.texture_size[1] + dp(16))
 
     def _handle_press(self, *_args):
         self.selected = not self.selected
@@ -165,6 +205,7 @@ class ScrapScopeApp(App):
     title = "Scrap Scope"
 
     def build(self):
+        _configure_ssl_certs()
         _register_korean_font()
         request_android_storage_permission()
 
@@ -407,6 +448,7 @@ class ScrapScopeApp(App):
         self.current_folder = folder
         self.stop_event.clear()
         self._set_busy(True)
+        self.btn_exclude.text = "제외"
         self.status_label.text = f"분석 시작... (총 {len(files)}개 파일)"
 
         mode = self.mode
@@ -470,6 +512,7 @@ class ScrapScopeApp(App):
         has_changes = len(changed_plans) > 0
         self.btn_apply.disabled = not has_changes
         self.btn_exclude.disabled = not has_changes
+        self.btn_exclude.text = "제외"
         self.status_label.text = f"미리보기 완료: 총 {len(plans)}개 중 {len(changed_plans)}개 변경 예정"
 
     def _sync_selection_buttons(self) -> None:
@@ -507,6 +550,7 @@ class ScrapScopeApp(App):
         self.list_layout.clear_widgets()
         self.btn_apply.disabled = True
         self.btn_exclude.disabled = True
+        self.btn_exclude.text = "제외"
         self.status_label.text = f"완료! {changed}개 변경됨 (복구 로그: {log_path.name if log_path else '-'})"
 
     def _on_undo(self) -> None:
@@ -518,7 +562,11 @@ class ScrapScopeApp(App):
         if not logs:
             self.status_label.text = "해당 폴더에 복구 로그(rename_log_*.json)가 없습니다."
             return
-        restored = core.undo_renames(logs[0], apply=True)
+        try:
+            restored = core.undo_renames(logs[0], apply=True)
+        except Exception as exc:  # noqa: BLE001
+            self.status_label.text = f"복구 실패: {exc}"
+            return
         self.status_label.text = f"최근 로그({logs[0].name})로 {restored}개 파일명 복구 완료!"
 
 
