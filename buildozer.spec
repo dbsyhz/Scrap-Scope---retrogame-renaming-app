@@ -5,7 +5,7 @@ package.domain = com.scrapscope
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json
 version = 1.0.0
-requirements = python3,kivy==2.3.1,pyjnius
+requirements = python3,kivy==2.3.1,pyjnius,charset-normalizer==2.1.1
 icon.filename = %(source.dir)s/assets/crosshair.png
 orientation = portrait,landscape
 fullscreen = 0
