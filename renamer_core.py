@@ -23,13 +23,21 @@ ScreenScraper ROM Renamer (screenscraper_renamer.py)
 from __future__ import annotations
 
 import argparse
-import bz2
+try:
+    import bz2
+except ImportError:
+    bz2 = None  # type: ignore[assignment]
 import difflib
 import gzip
 import hashlib
 import html
 import json
-import lzma
+try:
+    import lzma
+    _LZMA_ERRORS: Tuple[type, ...] = (lzma.LZMAError,)
+except ImportError:
+    lzma = None  # type: ignore[assignment]
+    _LZMA_ERRORS = ()
 import os
 import re
 import shutil
@@ -996,19 +1004,24 @@ def compute_hashes(
                             if hashed is not None:
                                 sz, crc_s, md5_s, sha1_s = hashed
                                 return RomHashes(size=sz, crc32=crc_s, md5=md5_s, sha1=sha1_s, inner_name=members[0].name)
-        except (tarfile.TarError, OSError, EOFError, lzma.LZMAError, zlib.error):
+        except (tarfile.TarError, OSError, EOFError, zlib.error) + _LZMA_ERRORS:
             pass
 
     if inspect_zip and ext in (".gz", ".bz2", ".xz"):
-        opener = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open}[ext]
-        try:
-            with opener(file_path, "rb") as fp:
-                hashed = _hash_stream(fp, max_bytes)
-                if hashed is not None:
-                    sz, crc_s, md5_s, sha1_s = hashed
-                    return RomHashes(size=sz, crc32=crc_s, md5=md5_s, sha1=sha1_s, inner_name=file_path.stem)
-        except (OSError, EOFError, lzma.LZMAError, zlib.error):
-            pass
+        opener = {
+            ".gz": gzip.open,
+            ".bz2": bz2.open if bz2 is not None else None,
+            ".xz": lzma.open if lzma is not None else None,
+        }[ext]
+        if opener is not None:
+            try:
+                with opener(file_path, "rb") as fp:
+                    hashed = _hash_stream(fp, max_bytes)
+                    if hashed is not None:
+                        sz, crc_s, md5_s, sha1_s = hashed
+                        return RomHashes(size=sz, crc32=crc_s, md5=md5_s, sha1=sha1_s, inner_name=file_path.stem)
+            except (OSError, EOFError, zlib.error) + _LZMA_ERRORS:
+                pass
 
     if inspect_zip and file_path.suffix.lower() == ".zip":
         try:
