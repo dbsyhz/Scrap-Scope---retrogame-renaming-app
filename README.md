@@ -1,3 +1,7 @@
+icon.filename = %(source.dir)s/asset/crosshair.png
+
+
+
 # Scrap Scope
 
 ROM 파일 이름을 ScreenScraper가 정확하게 인식할 수 있는 표준 게임명으로 정리해 주는 리네이머 앱입니다.
